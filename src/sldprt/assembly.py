@@ -431,8 +431,16 @@ def read_assembly(source: str | Path | Container) -> Assembly:
                             "assembly")
     composants = _arbre(xml)
     maillages, non_lus = _maillages(flux)
+    partages: dict[tuple[str, str], list] = {}
     for c in composants:
         c.faces = maillages.get(c.nom, [])
+        if c.faces:
+            partages.setdefault((c.fichier.lower(), c.configuration), c.faces)
+    for c in composants:
+        if not c.faces and not c.supprime:
+            # Only one instance of a part carries its mesh: the others, in
+            # the same configuration, show the same one.
+            c.faces = partages.get((c.fichier.lower(), c.configuration), [])
         if not c.faces and not c.supprime:
             non_lus["component with no mesh"] = non_lus.get(
                 "component with no mesh", 0) + 1
