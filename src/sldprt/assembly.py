@@ -174,11 +174,17 @@ def _arbre(xml: bytes) -> list[Composant]:
 def _cstring(d: bytes, at: int):
     if d[at : at + 3] != UTF16 or at + 4 > len(d):
         return None
-    fin = at + 4 + 2 * d[at + 3]
+    n, debut = d[at + 3], at + 4
+    if n == 0xFF:
+        # 255 characters or more: the length follows, on two bytes.
+        if debut + 2 > len(d):
+            return None
+        n, debut = unpack_from("<H", d, debut)[0], debut + 2
+    fin = debut + 2 * n
     if fin > len(d):
         return None
     try:
-        return d[at + 4 : fin].decode("utf-16-le"), fin
+        return d[debut:fin].decode("utf-16-le"), fin
     except UnicodeDecodeError:
         return None
 
