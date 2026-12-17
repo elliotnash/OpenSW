@@ -2563,17 +2563,21 @@ def _stationary_foot(model, support, centre, seed, turns=40):
 def _blend_foot(model, support, centre, near, radius, given):
     if support.name in _CLOSED_FORM_FEET:
         return foot_point(model, support, centre)
-    seeds = [given] if given is not None else []
-    previous = getattr(support, _FOOT_SEED_CACHE, None)
-    if previous is not None:
-        seeds.append(previous)
-    for seed in _grid_seeds(model, support, near) or []:
-        found = _newton_inverse(model, support, near, seed)
-        if found is not None and found[1] <= CHART_TOLERANCE:
-            seeds.append(found[0])
-            break
+
+    def seeds():
+        if given is not None:
+            yield given
+        previous = getattr(support, _FOOT_SEED_CACHE, None)
+        if previous is not None:
+            yield previous
+        # The grid is slow to walk: only when the seeds above do not do.
+        for seed in _grid_seeds(model, support, near) or []:
+            found = _newton_inverse(model, support, near, seed)
+            if found is not None and found[1] <= CHART_TOLERANCE:
+                yield found[0]
+                break
     best = None
-    for seed in seeds:
+    for seed in seeds():
         found = _stationary_foot(model, support, centre, seed)
         if found is None:
             continue
