@@ -106,23 +106,29 @@ def write_step_assembly(asm: Assembly, parts: dict[str, Model], path: str | Path
         translator = Translator(model, writer)
         solids, sheets = [], []
         partition = getattr(model, PARTITION_MARK, False)
-        for body in model.bodies:
-            if not model.is_solid_body(body):
-                # As for a single part: the sheets of a partition are left
-                # out, those of a transmit are written.
-                if partition:
-                    translator.report.partition_sheets += 1
+        failure = ""
+        try:
+            for body in model.bodies:
+                if not model.is_solid_body(body):
+                    # As for a single part: the sheets of a partition are left
+                    # out, those of a transmit are written.
+                    if partition:
+                        translator.report.partition_sheets += 1
+                        continue
+                    n = translator.sheet(body)
+                    if n is not None:
+                        sheets.append(f"#{n}")
                     continue
-                n = translator.sheet(body)
+                n = translator.body(body)
                 if n is not None:
-                    sheets.append(f"#{n}")
-                continue
-            n = translator.body(body)
-            if n is not None:
-                solids.append(f"#{n}")
+                    solids.append(f"#{n}")
+        except StepError as error:
+            # One part that cannot be written does not cost the others.
+            solids, failure = [], str(error)
         if not solids:
             writer.rewind(mark)
-            report.refused[label] = translator.report.refusals() or "no solid body"
+            report.refused[label] = (failure or translator.report.refusals()
+                                     or "no solid body")
             written[key] = None
             return None
         frame = writer.add(f"AXIS2_PLACEMENT_3D ( 'NONE', #{origin}, $, $ )")
