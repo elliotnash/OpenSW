@@ -65,10 +65,11 @@ class Composant:
 
     def placer(self, p) -> tuple[float, float, float]:
         """A part point (m) in the assembly (m): ``p·R + t``."""
+        x, y, z = p
         m = self.matrice
-        return tuple(
-            p[0] * m[j] + p[1] * m[3 + j] + p[2] * m[6 + j] + m[9 + j]
-            for j in range(3))
+        return (x * m[0] + y * m[3] + z * m[6] + m[9],
+                x * m[1] + y * m[4] + z * m[7] + m[10],
+                x * m[2] + y * m[5] + z * m[8] + m[11])
 
 
 @dataclass
