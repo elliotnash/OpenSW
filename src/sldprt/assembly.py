@@ -331,14 +331,16 @@ def _maillages_anciens(d: bytes) -> tuple[dict[str, list], dict[str, int]]:
         lu = _cstring(d, m.start())
         if lu:
             chaines.append((m.start(), lu[0]))
-    # A component header is followed, a few strings later, by a part path;
+    # A component header is followed, before the next one, by a part path;
     # annotation references (``name@assembly`` too) are not.
     tetes = []
-    for x, (at, texte) in enumerate(chaines):
-        if "@" not in texte:
-            continue
-        if any(s.lower().endswith(".sldprt") for _, s in chaines[x + 1 : x + 5]):
-            tetes.append((at, _chemin(texte)))
+    nom = None
+    for at, texte in chaines:
+        if "@" in texte:
+            nom = (at, _chemin(texte))
+        elif nom is not None and texte.lower().endswith(".sldprt"):
+            tetes.append(nom)
+            nom = None
     non_lus: dict[str, int] = {}
     if not tetes:
         non_lus["no display mesh"] = 1
