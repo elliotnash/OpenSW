@@ -2825,6 +2825,39 @@ def _beyond_spine_ends(model, spine, point):
     return best[1]
 
 
+SECTION_STEP = 1e-7
+
+
+def _off_section(model, node, point):
+    """How far *point* is from the plane of the section at *u*."""
+    def off(u):
+        centre, _first, _second, tangent = _under_way_section(model, node, u)
+        return _dot([point[i] - centre[i] for i in range(3)], _unit(tangent))
+    return off
+
+
+def _u_near(model, node, point, start):
+    """*u* of the section *point* is in, nearest *start*. Where the ball is as
+    large as the spine is curved, the sections graze the point instead of
+    crossing it, and two of them are close: only go where it gets nearer."""
+    off = _off_section(model, node, point)
+    u, miss = start, off(start)
+    for _turn in range(30):
+        slope = (off(u + SECTION_STEP) - miss) / (SECTION_STEP)
+        if slope == 0.0:
+            break
+        step = -miss / slope
+        while abs(step) > 1e-14:
+            there = off(u + step)
+            if abs(there) < abs(miss):
+                u, miss = u + step, there
+                break
+            step /= 2.0
+        else:
+            break
+    return u
+
+
 def _u_by_secant(model, node, spine, point):
     frames, arcs, base = blend_frames(model, node)
     points = [frame[0] for frame in frames]
@@ -2847,9 +2880,7 @@ def _u_by_secant(model, node, spine, point):
         return None
     _key, k, part = best
 
-    def g(u):
-        centre, _first, _second, tangent = _under_way_section(model, node, u)
-        return _dot([point[i] - centre[i] for i in range(3)], _unit(tangent))
+    g = _off_section(model, node, point)
     u0 = base + arcs[k - 1] + part * (arcs[k] - arcs[k - 1])
     try:
         g0 = g(u0)
@@ -2867,9 +2898,10 @@ def _u_by_secant(model, node, spine, point):
     return None
 
 
-def _exact_blend_inverse(model, node, point):
+def _exact_blend_inverse(model, node, point, start=None):
     spine = model.get(node.values.get("spine", 0))
-    u = _u_by_secant(model, node, spine, point)
+    u = (_u_by_secant(model, node, spine, point) if start is None
+         else _u_near(model, node, point, start))
     if u is None:
         frames, arcs, base = blend_frames(model, node)
         points = [frame[0] for frame in frames]
@@ -2908,17 +2940,24 @@ def _on_intersection_spine(model, node):
     return spine is not None and spine.name == "INTERSECTION"
 
 
-def _blend_inverse(model, node, point):
+def _blend_inverse(model, node, point, stated=None):
+    """The parameters of *point* on the blend *node*; *stated*: those the
+    file gives, which are only near."""
     if not _on_intersection_spine(model, node):
         return surface_parameters(model, node, point)
-    try:
-        uv = _exact_blend_inverse(model, node, point)
-    except EvaluateError:
-        return None
-    back = _exact_blend_point(model, node, *uv)
-    if back is None or math.dist(back, point) > SURFACE_INVERSE:
-        return None
-    return uv
+
+    starts = [None]
+    if stated is not None and NULL_DOUBLE not in stated:
+        starts.append(stated[0])
+    for start in starts:
+        try:
+            uv = _exact_blend_inverse(model, node, point, start)
+        except EvaluateError:
+            continue
+        back = _exact_blend_point(model, node, *uv)
+        if back is not None and math.dist(back, point) <= SURFACE_INVERSE:
+            return uv
+    return None
 
 
 def _blend_normal(model, node, u, v):
@@ -2953,7 +2992,8 @@ def _blend_sides_from_points(model, node, points, numbers):
         for k, point in enumerate(points):
             if 4 * k + 2 * side + 1 >= len(out):
                 break
-            uv = _blend_inverse(model, surfaces[side], point)
+            uv = _blend_inverse(model, surfaces[side], point,
+                                tuple(out[4 * k + 2 * side:4 * k + 2 * side + 2]))
             if uv is None:
                 out[4 * k + 2 * side] = out[4 * k + 2 * side + 1] = NULL_DOUBLE
             else:
