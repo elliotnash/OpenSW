@@ -204,6 +204,9 @@ class _Entree:
     nom: str
     #: Marks the start of the mesh in its stream.
     cle: bytes
+    #: The key of the mesh it shows when another instance carries it, zeros
+    #: otherwise.
+    source: bytes
     #: The stream that holds the mesh, and its rank there. Empty when the
     #: component has no mesh of its own.
     flux: str
@@ -215,9 +218,10 @@ def _repertoire(d: bytes) -> list[_Entree] | None:
     as expected.
 
     Twelve bytes, the last four the number of entries. Then for each: an
-    identifier, the component's name, a stamp, sixteen bytes, the eight-byte
-    key, the stream name, the rank in the stream, and the component's bodies,
-    counted, on twelve bytes each.
+    identifier, the component's name, a stamp, eight zero bytes, the key of
+    the mesh it shares and its own (eight bytes each), the stream name, the
+    rank in the stream, and the component's bodies, counted, on twelve bytes
+    each.
     """
     entrees = []
     try:
@@ -227,14 +231,14 @@ def _repertoire(d: bytes) -> list[_Entree] | None:
             if lu is None:
                 return None
             nom, i = lu
-            cle = d[i + 20 : i + 28]
+            source, cle = d[i + 12 : i + 20], d[i + 20 : i + 28]
             lu = _cstring(d, i + 28)
             if lu is None:
                 return None
             flux, i = lu
             rang, corps = unpack_from("<iI", d, i)
             i += 8 + 12 * corps
-            entrees.append(_Entree(_chemin(nom), cle, flux, rang))
+            entrees.append(_Entree(_chemin(nom), cle, source, flux, rang))
     except StructError:
         return None
     return entrees if i == len(d) else None
@@ -292,19 +296,24 @@ def _maillages(flux: dict[str, bytes]) -> tuple[dict[str, list], dict[str, int]]
     for e in entrees:
         if e.flux:
             par_flux.setdefault(e.flux, []).append(e)
-    out = {}
+    par_cle: dict[bytes, list] = {}
     for flux_nom, groupe in par_flux.items():
         d = donnees.get(f"FaceTessellations/{flux_nom}", b"")
         # A mesh starts with its rank and its key, and ends where the next
         # one starts.
-        debuts = sorted((d.find(pack("<i", e.rang) + e.cle), e.nom) for e in groupe)
-        for x, (at, nom) in enumerate(debuts):
+        debuts = sorted((d.find(pack("<i", e.rang) + e.cle), e.cle) for e in groupe)
+        for x, (at, cle) in enumerate(debuts):
             fin = debuts[x + 1][0] if x + 1 < len(debuts) else len(d)
             faces = _faces(d, at + 12, fin) if at >= 0 else []
             if faces:
-                out[nom] = faces
+                par_cle[cle] = faces
             else:
                 non_lus["display mesh"] = non_lus.get("display mesh", 0) + 1
+    out = {}
+    for e in entrees:
+        faces = par_cle.get(e.cle) or par_cle.get(e.source)
+        if faces:
+            out[e.nom] = faces
     return out, non_lus
 
 
@@ -438,8 +447,8 @@ def read_assembly(source: str | Path | Container) -> Assembly:
             partages.setdefault((c.fichier.lower(), c.configuration), c.faces)
     for c in composants:
         if not c.faces and not c.supprime:
-            # Only one instance of a part carries its mesh: the others, in
-            # the same configuration, show the same one.
+            # Nothing in the file links this instance to a mesh: it shows
+            # the one of the same part in the same configuration.
             c.faces = partages.get((c.fichier.lower(), c.configuration), [])
         if not c.faces and not c.supprime:
             non_lus["component with no mesh"] = non_lus.get(
