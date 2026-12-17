@@ -63,11 +63,10 @@ def load(path, doc) -> None:
         warn(f"not shown: {motif} — {n}")
 
     files = neighbours(path)
-    wanted = {c.fichier.lower(): c.fichier for c in visible}
     exact: set[str] = set()
-    if any(key in files for key in wanted):
-        exact = _exact(path, doc, asm, files, wanted)
-    meshed = [c for c in visible if c.fichier.lower() not in exact]
+    if any(c.fichier.lower() in files for c in visible):
+        exact = _exact(path, doc, asm, files)
+    meshed = [c for c in visible if c.nom not in exact]
     if meshed:
         _meshes(doc, meshed)
         names = sorted({c.fichier for c in meshed})
@@ -76,20 +75,14 @@ def load(path, doc) -> None:
     _sketches(doc, visible, files, exact)
 
 
-def _exact(path, doc, asm, files, wanted) -> set[str]:
-    """Import the assembly as STEP from the parts found. Returns the
-    lower-cased names of the parts that went in."""
-    from .sldprt.load import load_model
-    from .sldprt.step_assembly import write_step_assembly
+def _exact(path, doc, asm, files) -> set[str]:
+    """Import the assembly as STEP from the parts found. Returns the names of
+    the components that went in."""
+    from .sldprt.step_assembly import load_parts, write_step_assembly
 
-    models = {}
-    for key, name in wanted.items():
-        if key not in files:
-            continue
-        try:
-            models[name] = load_model(files[key])
-        except Exception as failure:
-            warn(f"{name}: unreadable — {type(failure).__name__}: {failure}")
+    models, failures = load_parts(asm, files)
+    for name, failure in failures.items():
+        warn(f"{name}: unreadable — {type(failure).__name__}: {failure}")
     if not models:
         return set()
     written: set[str] = set()
@@ -98,7 +91,7 @@ def _exact(path, doc, asm, files, wanted) -> set[str]:
         report = write_step_assembly(asm, models, target, name=path.stem)
         for name, why in report.refused.items():
             warn(f"{name}: no body written — {why}")
-        written.update(name.lower() for name in report.parts)
+        written.update(report.placed)
         return (f"exact geometry: {report.instances} instance(s) of "
                 f"{len(report.parts)} part(s)")
 
@@ -133,7 +126,8 @@ def _meshes(doc, components) -> None:
 def _sketches(doc, components, files, exact) -> None:
     """The sketches of each part read exactly, placed once per instance."""
     shapes = {}
-    for key in sorted({c.fichier.lower() for c in components} & exact):
+    components = [c for c in components if c.nom in exact]
+    for key in sorted({c.fichier.lower() for c in components}):
         try:
             shapes[key] = sketches.compound(sketches.read(files[key]))
         except Exception as failure:

@@ -10,7 +10,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from sldprt.container import open_container
-from sldprt.parasolid import is_partition_stream, main_partition, to_part_transmit
+from sldprt.parasolid import is_main_stream, main_partition, to_part_transmit
 from sldprt.xt.binary import parse_nodes
 from sldprt.xt.schema import SchemaError, resolve_schemas
 
@@ -19,7 +19,7 @@ MAX_EXPORT_NAME_LENGTH = 40
 
 
 def _decode(path: Path):
-    transmit = main_partition(open_container(path, is_partition_stream))
+    transmit = main_partition(open_container(path, is_main_stream))
     if transmit is None:
         raise SystemExit(f"{path.name}: no Parasolid partition found")
 

@@ -134,17 +134,20 @@ Drop the assembly together with its part files (several files at once, or a
 zip) and it downloads as an exact STEP assembly instead: each part written
 once from its own geometry, each instance placed as the assembly says.
 Sub-assemblies are flattened; a part that is not supplied is left out and
-named in the log. Like SolidWorks, it leaves out suppressed and hidden
+named in the log. A part with several configurations is written in the ones
+the assembly uses. Like SolidWorks, it leaves out suppressed and hidden
 components. On eight test assemblies, every solid has the same volume and
 centre of mass as in the STEP SolidWorks exports.
 
 ```python
-from sldprt.load import load_model
-from sldprt.step_assembly import write_step_assembly
+from pathlib import Path
+from sldprt.step_assembly import load_parts, write_step_assembly
 
-parts = {name: load_model(name) for name in ("cube.SLDPRT", "cylinder.SLDPRT")}
-report = write_step_assembly(read_assembly("assembly.SLDASM"), parts, "assembly.STEP")
-print(report.instances, report.missing)
+asm = read_assembly("assembly.SLDASM")
+files = {p.name.lower(): p for p in Path(".").glob("*.SLDPRT")}
+parts, unreadable = load_parts(asm, files)
+report = write_step_assembly(asm, parts, "assembly.STEP")
+print(report.instances, report.missing, unreadable)
 ```
 
 ## Drawings

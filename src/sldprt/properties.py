@@ -395,18 +395,28 @@ def sheets(container: Container) -> list[dict]:
     return out
 
 
+#: The stream that names the configurations.
+CONFIGURATIONS_STREAM = "swXmlContents/Features"
+
+
+def configurations(container: Container) -> list[tuple[int, str, bool]]:
+    """The configurations: id, name, and whether it is the active one, the one
+    SolidWorks opens the file in. Empty for a file that does not name them."""
+    root = _xml(container, CONFIGURATIONS_STREAM)
+    if root is None:
+        return []
+    return [(int(e.get("swID")), e.get("swName") or "",
+             e.get("swMostRecentConfiguration") == "YES")
+            for e in root.iter(f"{{{_NS_SW}}}swConfiguration")
+            if (e.get("swID") or "").isdigit()]
+
+
 def read_properties(container: Container) -> dict:
     """Everything the document says about itself, read, never computed."""
     info = _information(container)
-    configs_found = []
-    root = _xml(container, "swXmlContents/Features")
-    if root is not None:
-        configs_found = [(int(e.get("swID")), e.get("swName"))
-                         for e in root.iter(f"{{{_NS_SW}}}swConfiguration")
-                         if (e.get("swID") or "").isdigit()]
     streams = {b.name for b in container.blobs}
     configs = []
-    for n, name in configs_found:
+    for n, name, _active in configurations(container):
         mass = info.get(f"SW-MassProp-Config-{n}")
         configs.append({
             "nom": name,

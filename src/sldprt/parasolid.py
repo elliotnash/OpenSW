@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 
 from .carve import carve
 from .container import Container
+from .properties import CONFIGURATIONS_STREAM, configurations
 
 BINARY_MAGIC = b"PS"
 
@@ -166,14 +167,34 @@ def is_partition_stream(name: str) -> bool:
     return "Partition" in name
 
 
-def main_partition(container: Container) -> Transmit | None:
+def is_main_stream(name: str) -> bool:
+    """The streams :func:`main_partition` reads."""
+    return is_partition_stream(name) or name.startswith(CONFIGURATIONS_STREAM)
+
+
+def main_partition(container: Container, configuration: str | None = None) -> Transmit | None:
+    """The bodies of *configuration*, or of the active one if it is not given.
+
+    A file keeps one partition per configuration, in any order, and not for
+    all of them. None if it keeps none for *configuration*; a file that does
+    not name its configurations gives its first partition."""
+    saved: dict[int, Transmit] = {}
     for stream, transmits in extract_transmits(container).items():
-        if not _PARTITION_STREAM.search(stream):
+        match = _PARTITION_STREAM.search(stream)
+        if match is None:
             continue
         for transmit in transmits:
             if transmit.guise == "partition":
-                return transmit
-    return None
+                saved.setdefault(int(match.group(1)), transmit)
+                break
+    named = configurations(container)
+    if configuration and named:
+        wanted = configuration.casefold()
+        return next((saved[number] for number, name, _active in named
+                     if name.casefold() == wanted and number in saved), None)
+    first = next(iter(saved.values()), None)
+    return next((saved[number] for number, _name, active in named
+                 if active and number in saved), first)
 
 
 def extract_transmits(container: Container) -> dict[str, list[Transmit]]:

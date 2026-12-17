@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .assembly import Assembly
+from .load import load_model
 from .step import (
     HEADER,
     PARTITION_MARK,
@@ -45,7 +46,10 @@ class AssemblyReport:
 
     #: The instances written.
     instances: int = 0
-    #: The report of each part written, by file name.
+    #: Their names in the assembly.
+    placed: set[str] = field(default_factory=set)
+    #: The report of each part written, by file name, followed by the
+    #: configuration if the assembly uses several of the same file.
     parts: dict[str, WriteReport] = field(default_factory=dict)
     #: Components whose file was not supplied, by file.
     missing: dict[str, int] = field(default_factory=dict)
@@ -57,13 +61,44 @@ class AssemblyReport:
     hidden: int = 0
 
 
-def write_step_assembly(asm: Assembly, parts: dict[str, Model], path: str | Path,
+#: A part: its file name, or that and the name of a configuration.
+PartKey = str | tuple[str, str]
+
+
+def load_parts(asm: Assembly, files: dict[str, Path],
+               ) -> tuple[dict[PartKey, Model], dict[str, Exception]]:
+    """The models *asm* needs, for :func:`write_step_assembly`, each in the
+    configuration it is used in, and why the others could not be read.
+    *files*: the parts at hand, by lower-cased file name."""
+    models: dict[PartKey, Model] = {}
+    failures: dict[str, Exception] = {}
+    seen = set()
+    for c in asm.composants:
+        key = (c.fichier.lower(), c.configuration.casefold())
+        if c.supprime or c.cache or key in seen or key[0] not in files:
+            continue
+        seen.add(key)
+        try:
+            models[c.fichier, c.configuration] = load_model(files[key[0]], c.configuration)
+        except Exception as failure:  # whatever one part holds, read the others
+            failures[f"{c.fichier} ({c.configuration})" if c.configuration
+                     else c.fichier] = failure
+    return models, failures
+
+
+def write_step_assembly(asm: Assembly, parts: dict[PartKey, Model], path: str | Path,
                         *, name: str = "assembly") -> AssemblyReport:
     """Write *asm* as STEP. *parts*: one model per part file name
-    (``cube.SLDPRT``), compared case-insensitively. A missing part is
-    counted, not made up; if none is left, :class:`StepError`."""
+    (``cube.SLDPRT``), or per file name and configuration for a part used in
+    several, compared case-insensitively. A missing part is counted, not made
+    up; if none is left, :class:`StepError`."""
     report = AssemblyReport()
-    by_name = {k.lower(): (k, v) for k, v in parts.items()}
+    by_key = {}
+    for given, model in parts.items():
+        filename, configuration = (given, "") if isinstance(given, str) else given
+        by_key[filename.lower(), configuration.casefold()] = (filename, configuration, model)
+    names = [filename for filename, _configuration in by_key]
+    several = {filename for filename in names if names.count(filename) > 1}
     writer = Writer()
     context, _ = _context(writer)
     application = writer.add("APPLICATION_CONTEXT ( 'automotive_design' )")
@@ -95,13 +130,15 @@ def write_step_assembly(asm: Assembly, parts: dict[str, Model], path: str | Path
     styles: list[int] = []
     # A distinct part: (definition, representation, frame), or None if it
     # could not be written.
-    written: dict[str, tuple[int, int, int] | None] = {}
+    written: dict[tuple[str, str], tuple[int, int, int] | None] = {}
 
-    def part(filename: str):
-        key = filename.lower()
+    def part(key: tuple[str, str]):
         if key in written:
             return written[key]
-        label, model = by_name[key]
+        label, configuration, model = by_key[key]
+        title = Path(label).stem
+        if key[0] in several:
+            label, title = f"{label} ({configuration})", f"{title} ({configuration})"
         mark = writer.mark()
         translator = Translator(model, writer)
         solids, sheets = [], []
@@ -148,11 +185,11 @@ def write_step_assembly(asm: Assembly, parts: dict[str, Model], path: str | Path
                 f"SHAPE_REPRESENTATION_RELATIONSHIP ( 'NONE', '', #{brep}, #{surfaces} )"
             )
         shape = writer.add(
-            f"SHAPE_REPRESENTATION ( '{_string_literal(Path(label).stem)}', "
+            f"SHAPE_REPRESENTATION ( '{_string_literal(title)}', "
             f"( #{frame} ), #{context} )"
         )
         writer.add(f"SHAPE_REPRESENTATION_RELATIONSHIP ( 'NONE', 'NONE', #{shape}, #{brep} )")
-        definition = product(Path(label).stem, shape, "part")
+        definition = product(title, shape, "part")
         styles.extend(translator.styled_items())
         report.parts[label] = translator.report
         written[key] = (definition, shape, frame)
@@ -166,10 +203,13 @@ def write_step_assembly(asm: Assembly, parts: dict[str, Model], path: str | Path
         if c.cache:
             report.hidden += 1
             continue
-        if c.fichier.lower() not in by_name:
+        key = (c.fichier.lower(), c.configuration.casefold())
+        if key not in by_key:
+            key = (c.fichier.lower(), "")
+        if key not in by_key:
             report.missing[c.fichier] = report.missing.get(c.fichier, 0) + 1
             continue
-        done = part(c.fichier)
+        done = part(key)
         if done is not None:
             instances.append((c, done))
     if not instances:
@@ -211,6 +251,7 @@ def write_step_assembly(asm: Assembly, parts: dict[str, Model], path: str | Path
         usage_shape = writer.add(f"PRODUCT_DEFINITION_SHAPE ( 'NONE', 'NONE', #{usage} )")
         writer.add(f"CONTEXT_DEPENDENT_SHAPE_REPRESENTATION ( #{relation}, #{usage_shape} )")
         report.instances += 1
+        report.placed.add(c.nom)
     if styles:
         writer.add(
             "MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION ( '', ( "

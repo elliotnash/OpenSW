@@ -435,20 +435,13 @@ def _deballer(data: bytes, dossier: Path, nom: str) -> tuple[Path, dict[str, Pat
 
 def _step_assemblage(job: Job, asm, fichiers: dict[str, Path], sortie: Path) -> None:
     """The exact STEP of the assembly, from the parts supplied."""
-    from sldprt.load import load_model
-    from sldprt.step_assembly import write_step_assembly
+    from sldprt.step_assembly import load_parts, write_step_assembly
 
     say = job.journal.say
-    voulus = {c.fichier.lower(): c.fichier for c in asm.composants if not c.supprime}
-    modeles = {}
     with CONVERSION:
-        for cle, nom in voulus.items():
-            if cle not in fichiers:
-                continue
-            try:
-                modeles[nom] = load_model(fichiers[cle])
-            except Exception as échec:
-                say(f"{nom}: unreadable, {type(échec).__name__}: {échec}", "note")
+        modeles, échecs = load_parts(asm, fichiers)
+        for nom, échec in échecs.items():
+            say(f"{nom}: unreadable, {type(échec).__name__}: {échec}", "note")
         rapport = write_step_assembly(asm, modeles, sortie, name=sortie.stem)
     for nom, r in rapport.parts.items():
         say(f"{nom}: {r.bodies} bodies, {r.faces} faces", "detail")

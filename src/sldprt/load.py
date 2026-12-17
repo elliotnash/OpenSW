@@ -25,8 +25,10 @@ def _schemas(transmit, root: Path) -> tuple[Schema, Schema | None]:
         raise LoadError(f"{missing} — see README.md") from missing
 
 
-def load_model(path: str | Path, *, schema_root: Path | None = None) -> Model:
-    """Decode a .SLDPRT, .x_t or .x_b into a model."""
+def load_model(path: str | Path, configuration: str | None = None, *,
+               schema_root: Path | None = None) -> Model:
+    """Decode a .SLDPRT, .x_t or .x_b into a model. *configuration*: of a part
+    that has several, which one, by name; the active one by default."""
     root = schema_root or DEFAULT_SCHEMA_ROOT
     data = Path(path).read_bytes()
     if data[:2] == BINARY_MAGIC or data.startswith(TEXT_PREAMBLE[:20]):
@@ -45,8 +47,10 @@ def load_model(path: str | Path, *, schema_root: Path | None = None) -> Model:
         return build(nodes)
 
     container = open_container(path)
-    transmit = main_partition(container)
+    transmit = main_partition(container, configuration)
     if transmit is None:
+        if configuration and main_partition(container) is not None:
+            raise LoadError(f"{path}: no body saved for the configuration {configuration!r}")
         raise LoadError(f"{path}: no Parasolid partition found")
     base, current = _schemas(transmit, root)
     nodes, _ = parse_nodes(
