@@ -190,11 +190,17 @@ def _cstring(d: bytes, at: int):
         return None
 
 
+def _chemin(nom: str) -> str:
+    """``sub-1@Assem1/cube-1@sub`` as the component tree names it
+    (:attr:`Composant.nom`): ``sub-1/cube-1``."""
+    return "/".join(niveau.split("@")[0] for niveau in nom.split("/"))
+
+
 @dataclass
 class _Entree:
     """What the ``Directory`` stream says of a component's mesh."""
 
-    #: ``cube-1@Assem1``; in a subassembly, ``sub-1@Assem1/cube-1@sub``.
+    #: The component, as :attr:`Composant.nom`.
     nom: str
     #: Marks the start of the mesh in its stream.
     cle: bytes
@@ -228,7 +234,7 @@ def _repertoire(d: bytes) -> list[_Entree] | None:
             flux, i = lu
             rang, corps = unpack_from("<iI", d, i)
             i += 8 + 12 * corps
-            entrees.append(_Entree(nom, cle, flux, rang))
+            entrees.append(_Entree(_chemin(nom), cle, flux, rang))
     except StructError:
         return None
     return entrees if i == len(d) else None
@@ -296,7 +302,7 @@ def _maillages(flux: dict[str, bytes]) -> tuple[dict[str, list], dict[str, int]]
             fin = debuts[x + 1][0] if x + 1 < len(debuts) else len(d)
             faces = _faces(d, at + 12, fin) if at >= 0 else []
             if faces:
-                out[nom.split("@")[0]] = faces
+                out[nom] = faces
             else:
                 non_lus["display mesh"] = non_lus.get("display mesh", 0) + 1
     return out, non_lus
@@ -325,7 +331,7 @@ def _maillages_anciens(d: bytes) -> tuple[dict[str, list], dict[str, int]]:
         chemin = next((s for _, s in chaines[x + 1 : x + 5]
                        if s.lower().endswith(".sldprt")), None)
         if chemin is not None:
-            tetes.append((at, texte.split("@")[0], PureWindowsPath(chemin).name.lower()))
+            tetes.append((at, _chemin(texte), PureWindowsPath(chemin).name.lower()))
     non_lus: dict[str, int] = {}
     if not tetes:
         non_lus["no display mesh"] = 1
@@ -426,8 +432,7 @@ def read_assembly(source: str | Path | Container) -> Assembly:
     composants = _arbre(xml)
     maillages, non_lus = _maillages(flux)
     for c in composants:
-        # The directory names a component by its last level.
-        c.faces = maillages.get(c.nom.rsplit("/", 1)[-1], [])
+        c.faces = maillages.get(c.nom, [])
         if not c.faces and not c.supprime:
             non_lus["component with no mesh"] = non_lus.get(
                 "component with no mesh", 0) + 1
