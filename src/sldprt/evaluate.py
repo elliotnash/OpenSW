@@ -999,7 +999,7 @@ def chart_points(model, curve_node):
     return points, error
 
 
-def interpolating_cubic(points, alpha=0.5):
+def interpolating_cubic(points):
     width = len(points[0])
     kept = [points[0]]
     for point in points[1:]:
@@ -1015,38 +1015,7 @@ def interpolating_cubic(points, alpha=0.5):
         ] + [end]
         return poles, [0.0, 1.0], [4, 4]
 
-    times = [0.0]
-    for i in range(1, len(kept)):
-        times.append(times[-1] + math.dist(kept[i], kept[i - 1]) ** alpha)
-
-    tangents = []
-    for i in range(len(kept)):
-        if i == 0:
-            span = times[1] - times[0]
-            tangents.append([(kept[1][k] - kept[0][k]) / span for k in range(width)])
-        elif i == len(kept) - 1:
-            span = times[i] - times[i - 1]
-            tangents.append(
-                [(kept[i][k] - kept[i - 1][k]) / span for k in range(width)]
-            )
-        else:
-            span = times[i + 1] - times[i - 1]
-            tangents.append(
-                [(kept[i + 1][k] - kept[i - 1][k]) / span for k in range(width)]
-            )
-
-    poles = [kept[0]]
-    for i in range(len(kept) - 1):
-        span = times[i + 1] - times[i]
-        poles.append(
-            [kept[i][k] + tangents[i][k] * span / 3.0 for k in range(width)]
-        )
-        poles.append(
-            [kept[i + 1][k] - tangents[i + 1][k] * span / 3.0 for k in range(width)]
-        )
-        poles.append(kept[i + 1])
-    mults = [4] + [3] * (len(kept) - 2) + [4]
-    return poles, times, mults
+    return _through(kept, _walked(kept))
 
 
 def chart_numbers(model, node, points):
@@ -2377,10 +2346,7 @@ def _refine_stations(model, supports, signs, stations):
     for _round in range(CHART_ROUNDS):
         if len(stations) < 2 or len(stations) * 2 > CHART_MAX_POINTS:
             break
-        times = [0.0]
-        for k in range(1, len(stations)):
-            step = math.dist(stations[k][0], stations[k - 1][0]) ** 0.5
-            times.append(times[-1] + (step if step > 0.0 else 1e-9))
+        times = _walked([station[0] for station in stations])
         curves = [_through([list(st[j]) for st in stations], times)[0] for j in (0, 1, 2)]
         out, grew = [stations[0]], [False] * (len(stations) - 1)
         for i in range(len(stations) - 1):
@@ -3133,10 +3099,7 @@ def blend_surface(model, node, stations=None):
         weights.append(weight)
     width = len(rows[0])
 
-    times = [0.0]
-    for k in range(1, len(sections)):
-        step = math.dist(sections[k][0], sections[k - 1][0]) ** 0.5
-        times.append(times[-1] + (step if step > 0.0 else 1e-9))
+    times = _walked([section[0] for section in sections])
 
     columns = [[row[i] for row in rows] for i in range(width)]
     column_weights = [[w[i] for w in weights] for i in range(width)]
@@ -3152,6 +3115,16 @@ def blend_surface(model, node, stations=None):
         for k in range(len(built[0]))
     ]
     return net, net_weights, u_knots, u_mults, v_knots, v_mults
+
+
+def _walked(points):
+    """The time at each of *points*: the distance walked to it, so that the
+    curve through them runs at an even speed however uneven they are."""
+    times = [0.0]
+    for i in range(1, len(points)):
+        step = math.dist(points[i], points[i - 1])
+        times.append(times[-1] + (step if step > 0.0 else 1e-9))
+    return times
 
 
 def _through(points, times):
@@ -3177,6 +3150,8 @@ def _through_scalars(values, times):
 
 
 def _tangents_at(points, times):
+    """The slope at each point of the parabola through it and its two
+    neighbours; at the ends, of the chord."""
     width = len(points[0])
     out = []
     for i in range(len(points)):
@@ -3189,9 +3164,12 @@ def _tangents_at(points, times):
                 [(points[i][k] - points[i - 1][k]) / span for k in range(width)]
             )
         else:
-            span = times[i + 1] - times[i - 1]
-            out.append(
-                [(points[i + 1][k] - points[i - 1][k]) / span for k in range(width)]
-            )
+            before, after = times[i] - times[i - 1], times[i + 1] - times[i]
+            out.append([
+                ((points[i][k] - points[i - 1][k]) / before * after
+                 + (points[i + 1][k] - points[i][k]) / after * before)
+                / (before + after)
+                for k in range(width)
+            ])
     return out
 
