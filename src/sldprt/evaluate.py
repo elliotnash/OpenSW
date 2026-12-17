@@ -784,6 +784,62 @@ def _inserted(rows, knots, degree, u):
     return out, [*knots[:span + 1], u, *knots[span + 1:]]
 
 
+SMOOTH_JOINT = 1.0e-9
+
+
+def _without_smooth_joints(rows, knots, degree):
+    """*rows* and *knots* less one of each inner knot of full multiplicity
+    the curve crosses without a kink: the pole on such a joint lies on the
+    line of its neighbours, where inserting the knot would put it."""
+    rows, knots = list(rows), list(knots)
+    first, last = knots[degree], knots[len(rows)]
+    for u in sorted(set(knots)):
+        if not first < u < last or knots.count(u) != degree:
+            continue
+        end = knots.index(u) + degree - 1
+        joint = end - degree
+        part = (u - knots[joint]) / (knots[end + 1] - knots[joint])
+        aligned = [(1.0 - part) * p + part * q
+                   for p, q in zip(rows[joint - 1], rows[joint + 1], strict=True)]
+        if math.dist(aligned, rows[joint]) <= SMOOTH_JOINT:
+            del rows[joint], knots[end]
+    return rows, knots
+
+
+def smooth_curve(curve):
+    """The same curve, without the knots that only look like kinks."""
+    rows, knots = _without_smooth_joints(
+        _homogeneous(curve), curve["knots"], curve["degree"])
+    return _from_rows(curve, rows, knots)
+
+
+def smooth_surface(spec):
+    """The same surface, without the knots that only look like creases."""
+    net = [_homogeneous({"poles": row, "weights": weights}) for row, weights in
+           zip(spec["net"], spec["weights"] or [None] * spec["n_u"], strict=True)]
+    out = dict(spec)
+    # A row of the net is one pole of a curve in many dimensions.
+    for axis in ("v", "u"):
+        net = [list(column) for column in zip(*net, strict=True)]
+        flat, out[f"{axis}_knots"] = _without_smooth_joints(
+            [[c for pole in line for c in pole] for line in net],
+            spec[f"{axis}_knots"], spec[f"{axis}_degree"])
+        net = [[line[k:k + 4] for k in range(0, len(line), 4)] for line in flat]
+        out[f"n_{axis}"] = len(net)
+    if spec["weights"] is None:
+        out["net"] = [[pole[:3] for pole in row] for row in net]
+    else:
+        out["net"] = [[[c / pole[3] for c in pole[:3]] for pole in row] for row in net]
+        out["weights"] = [[pole[3] for pole in row] for row in net]
+    return out
+
+
+def counted(knots):
+    """The distinct values of an expanded knot vector and how many of each."""
+    distinct = sorted(set(knots))
+    return distinct, [knots.count(k) for k in distinct]
+
+
 def clamped_curve(curve):
     degree = curve["degree"]
     first, last = base_range(curve)

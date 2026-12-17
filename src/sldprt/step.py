@@ -396,7 +396,8 @@ def _integers(values) -> str:
     return ", ".join(str(int(v)) for v in values)
 
 
-def write_surface(writer: Writer, node: Node, model=None) -> int | None:
+def write_surface(writer: Writer, node: Node, model=None, smooth=False) -> int | None:
+    """*smooth*: leave out the knots that allow a kink where there is none."""
     values = node.values
     if node.name == "PLANE":
         return writer.add(
@@ -430,12 +431,12 @@ def write_surface(writer: Writer, node: Node, model=None) -> int | None:
             f"{_real(values['minor_radius'] * SCALE)} )"
         )
     if node.name == "B_SURFACE" and model is not None:
-        return _write_bspline_surface(writer, model, node)
+        return _write_bspline_surface(writer, model, node, smooth)
     if node.name == "SWEPT_SURF" and model is not None:
         section = model.get(values.get("section", 0))
         if section is None:
             return None
-        curve = write_curve(writer, section, model)
+        curve = write_curve(writer, section, model, smooth)
         if curve is None:
             return None
         sweep = writer.add(
@@ -451,7 +452,9 @@ def write_surface(writer: Writer, node: Node, model=None) -> int | None:
         basis_node = model.get(values.get("surface", 0))
         if basis_node is None or basis_node.name not in SURFACES:
             return None
-        basis = write_surface(writer, basis_node, model)
+        # OpenCASCADE drops a face on an offset surface when the knots of the
+        # basis allow a kink, even where there is none.
+        basis = write_surface(writer, basis_node, model, smooth=True)
         if basis is None:
             return None
         distance = values["offset"] * SCALE
@@ -463,7 +466,7 @@ def write_surface(writer: Writer, node: Node, model=None) -> int | None:
     return None
 
 
-def _write_bspline_surface(writer: Writer, model, node: Node) -> int | None:
+def _write_bspline_surface(writer: Writer, model, node: Node, smooth=False) -> int | None:
     nurbs = model.get(node.values.get("nurbs", 0))
     if nurbs is None or nurbs.name != "NURBS_SURF":
         return None
@@ -480,15 +483,15 @@ def _write_bspline_surface(writer: Writer, model, node: Node) -> int | None:
     if len(vertices) < n_u * n_v * dim:
         raise StepError("a B_SURFACE control net is too short")
 
-    rows, weights, offset = [], [], 0
+    net, weights, offset = [], [], 0
     for _ in range(n_u):
         row, row_weights = [], []
         for _ in range(n_v):
             point, weight = _pole(vertices, offset, dim)
             offset += dim
-            row.append(f"#{writer.point(point)}")
+            row.append(point)
             row_weights.append(weight)
-        rows.append("( " + ", ".join(row) + " )")
+        net.append(row)
         weights.append(row_weights)
 
     u_knots, u_mults = _knots(
@@ -499,7 +502,15 @@ def _write_bspline_surface(writer: Writer, model, node: Node) -> int | None:
         model, nurbs.values["v_knots"], nurbs.values["v_knot_mult"],
         nurbs.values.get("n_v_knots"),
     )
-    net = "( " + ", ".join(rows) + " )"
+    if smooth:
+        spec = evaluate.smooth_surface(_read(evaluate.read_nurbs_surface, model, node))
+        if (spec["n_u"], spec["n_v"]) != (n_u, n_v):
+            net, weights = spec["net"], spec["weights"]
+            u_knots, u_mults = evaluate.counted(spec["u_knots"])
+            v_knots, v_mults = evaluate.counted(spec["v_knots"])
+    net = "( " + ", ".join(
+        "( " + ", ".join(f"#{writer.point(point)}" for point in row) + " )" for row in net
+    ) + " )"
     degrees = f"{nurbs.values['u_degree']}, {nurbs.values['v_degree']}"
     u_closed = ".T." if nurbs.values.get("u_closed") or nurbs.values.get("u_periodic") else ".F."
     v_closed = ".T." if nurbs.values.get("v_closed") or nurbs.values.get("v_periodic") else ".F."
@@ -526,7 +537,14 @@ def _write_bspline_surface(writer: Writer, model, node: Node) -> int | None:
     )
 
 
-def _write_bspline_curve(writer: Writer, model, node: Node) -> int | None:
+def _read(reader, model, node: Node) -> dict:
+    try:
+        return reader(model, node)
+    except evaluate.EvaluateError as error:
+        raise StepError(str(error)) from error
+
+
+def _write_bspline_curve(writer: Writer, model, node: Node, smooth=False) -> int | None:
     nurbs = model.get(node.values.get("nurbs", 0))
     if nurbs is None or nurbs.name != "NURBS_CURVE":
         return None
@@ -546,14 +564,19 @@ def _write_bspline_curve(writer: Writer, model, node: Node) -> int | None:
     points, weights = [], []
     for i in range(count):
         point, weight = _pole(vertices, i * dim, dim)
-        points.append(f"#{writer.point(point)}")
+        points.append(point)
         weights.append(weight)
 
     knots, mults = _knots(
         model, nurbs.values["knots"], nurbs.values["knot_mult"],
         nurbs.values.get("n_knots"),
     )
-    polygon = "( " + ", ".join(points) + " )"
+    if smooth:
+        spec = evaluate.smooth_curve(_read(evaluate.read_nurbs_curve, model, node))
+        if len(spec["poles"]) != count:
+            points, weights = spec["poles"], spec["weights"]
+            knots, mults = spec["distinct"], spec["mults"]
+    polygon = "( " + ", ".join(f"#{writer.point(point)}" for point in points) + " )"
     knot_data = (
         f"( {_integers(mults)} ), ( {_numbers(knots)} ), .UNSPECIFIED."
     )
@@ -574,7 +597,7 @@ def _write_bspline_curve(writer: Writer, model, node: Node) -> int | None:
     )
 
 
-def write_curve(writer: Writer, node: Node, model=None) -> int | None:
+def write_curve(writer: Writer, node: Node, model=None, smooth=False) -> int | None:
     values = node.values
     if node.name == "LINE":
         origin = writer.point(values["pvec"])
@@ -602,10 +625,10 @@ def write_curve(writer: Writer, node: Node, model=None) -> int | None:
     if model is None:
         return None
     if node.name == "B_CURVE":
-        return _write_bspline_curve(writer, model, node)
+        return _write_bspline_curve(writer, model, node, smooth)
     if node.name == "TRIMMED_CURVE":
         basis = model.get(values.get("basis_curve", 0))
-        return write_curve(writer, basis, model) if basis is not None else None
+        return write_curve(writer, basis, model, smooth) if basis is not None else None
     return None
 
 
