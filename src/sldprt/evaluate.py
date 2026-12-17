@@ -2528,13 +2528,28 @@ def _exact_spine(model, spine):
                  (points, surfaces, params, arcs, _chart_base(model, spine)))
 
 
+def _without_offset(model, surface):
+    """The surface under the offsets of *surface*, which has the same
+    parameters and the same normals."""
+    while surface.name == "OFFSET_SURF":
+        basis = model.get(surface.values.get("surface", 0))
+        if basis is None:
+            break
+        surface = basis
+    return surface
+
+
 def _stationary_foot(model, support, centre, seed, turns=40):
     u, v = seed
     step = 1e-7
+    # A foot has the same parameters on an offset surface as on its basis,
+    # whose derivatives are exact: differences of an offset point are too
+    # noisy for this to settle.
+    basis = _without_offset(model, support)
 
     def field(u, v):
-        point = surface_point(model, support, u, v)
-        du, dv = _partials(model, support, u, v)
+        point = surface_point(model, basis, u, v)
+        du, dv = _partials(model, basis, u, v)
         w = [point[i] - centre[i] for i in range(3)]
         return _dot(w, du), _dot(w, dv)
     try:
