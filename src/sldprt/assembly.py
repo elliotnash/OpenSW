@@ -323,8 +323,8 @@ def _maillages_anciens(d: bytes) -> tuple[dict[str, list], dict[str, int]]:
     Files without ``FaceTessellations`` (older SolidWorks versions) keep the
     display mesh there, in the same strip arrays. Each component starts with
     a ``name-N@assembly`` string followed by its part file's path; the mesh
-    of a part follows its first instance only, in the part's frame, and the
-    other instances share it.
+    of a part follows its first instance only, once per configuration, in
+    the part's frame: :func:`read_assembly` shares it with the others.
     """
     chaines = []
     for m in re.finditer(re.escape(UTF16), d):
@@ -337,29 +337,18 @@ def _maillages_anciens(d: bytes) -> tuple[dict[str, list], dict[str, int]]:
     for x, (at, texte) in enumerate(chaines):
         if "@" not in texte:
             continue
-        chemin = next((s for _, s in chaines[x + 1 : x + 5]
-                       if s.lower().endswith(".sldprt")), None)
-        if chemin is not None:
-            tetes.append((at, _chemin(texte), PureWindowsPath(chemin).name.lower()))
+        if any(s.lower().endswith(".sldprt") for _, s in chaines[x + 1 : x + 5]):
+            tetes.append((at, _chemin(texte)))
     non_lus: dict[str, int] = {}
     if not tetes:
         non_lus["no display mesh"] = 1
         return {}, non_lus
-    par_fichier: dict[str, list] = {}
-    noms = []
-    for k, (at, nom, fichier) in enumerate(tetes):
+    out = {}
+    for k, (at, nom) in enumerate(tetes):
         fin = tetes[k + 1][0] if k + 1 < len(tetes) else len(d)
         faces = _faces(d, at, fin)
-        if faces and fichier not in par_fichier:
-            par_fichier[fichier] = faces
-        noms.append((nom, fichier))
-    out = {}
-    for nom, fichier in noms:
-        if fichier in par_fichier:
-            out[nom] = par_fichier[fichier]
-        else:
-            non_lus["component with no mesh read"] = non_lus.get(
-                "component with no mesh read", 0) + 1
+        if faces:
+            out[nom] = faces
     return out, non_lus
 
 
@@ -447,21 +436,12 @@ def read_assembly(source: str | Path | Container) -> Assembly:
             partages.setdefault((c.fichier.lower(), c.configuration), c.faces)
     for c in composants:
         if not c.faces and not c.supprime:
-            # Nothing in the file links this instance to a mesh: it shows
-            # the one of the same part in the same configuration.
+            # The file gives this instance no mesh: it shows the one of the
+            # same part in the same configuration.
             c.faces = partages.get((c.fichier.lower(), c.configuration), [])
         if not c.faces and not c.supprime:
             non_lus["component with no mesh"] = non_lus.get(
                 "component with no mesh", 0) + 1
-    # A suppressed component keeps its directory entry, with no mesh: that
-    # is not a mesh left unread.
-    n = non_lus.get("component with no mesh read", 0) - sum(
-        1 for c in composants if c.supprime and not c.faces)
-    if "component with no mesh read" in non_lus:
-        if n > 0:
-            non_lus["component with no mesh read"] = n
-        else:
-            del non_lus["component with no mesh read"]
     mates = _mates(flux.get("SwDocContentMgr/SwDocContentMgrInfo"))
     _values(mates, flux.get("Contents/Config-0-MatesList"), non_lus)
     return Assembly(composants, mates, non_lus)
