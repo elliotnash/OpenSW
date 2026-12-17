@@ -889,6 +889,10 @@ def _two_periods(model, surface_node, curve):
     return out
 
 
+#: Parasolid's: closer than this, two points are the same.
+LINEAR_RESOLUTION = 1.0e-8
+
+
 def unrolled_span(model, surface_node, curve, span):
     if span is None:
         return curve, span
@@ -898,12 +902,18 @@ def unrolled_span(model, surface_node, curve, span):
     low, high = min(span), max(span)
     if first - slack <= low and high <= last + slack:
         return curve, span
-    if high - low > period + slack:
-        raise EvaluateError("a trim longer than its curve's period")
     start = _composed(model, surface_node, curve, first)
     end = _composed(model, surface_node, curve, last)
     if math.dist(start, end) > CLOSURE:
+        before, after = max(0.0, first - low), max(0.0, high - last)
+        if max(before, after) < period and max(
+            math.dist(start, _composed(model, surface_node, curve, first + before)),
+            math.dist(end, _composed(model, surface_node, curve, last - after)),
+        ) <= LINEAR_RESOLUTION:
+            return curve, tuple(min(max(t, first), last) for t in span)
         raise EvaluateError("a trim past the end of a curve that is not closed")
+    if high - low > period + slack:
+        raise EvaluateError("a trim longer than its curve's period")
     shift = math.floor((low - first) / period + slack) * period
     moved = (span[0] - shift, span[1] - shift)
     if max(moved) <= last + slack:
