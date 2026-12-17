@@ -620,6 +620,9 @@ def surface_parameters(model, node, point):
 
 SURFACE_INVERSE = 1e-9
 
+#: Parasolid's: closer than this, two points are the same.
+LINEAR_RESOLUTION = 1.0e-8
+
 
 def unwrap(values, period):
     if period is None or not values:
@@ -887,10 +890,6 @@ def _two_periods(model, surface_node, curve):
         if math.dist(here, there) > CLOSURE:
             raise EvaluateError("a curve closes on its surface only at its ends")
     return out
-
-
-#: Parasolid's: closer than this, two points are the same.
-LINEAR_RESOLUTION = 1.0e-8
 
 
 def unrolled_span(model, surface_node, curve, span):
@@ -1219,7 +1218,7 @@ def chart_parameters(model, node):
                     back = surface_point(model, surface, pair[0], pair[1])
                 except EvaluateError:
                     continue
-                if math.dist(back, point) <= SURFACE_INVERSE:
+                if math.dist(back, point) <= LINEAR_RESOLUTION:
                     found = pair
                     break
             if found is None:
