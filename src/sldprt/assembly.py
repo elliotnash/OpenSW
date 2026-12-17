@@ -28,6 +28,7 @@ import xml.etree.ElementTree as ET
 from array import array
 from dataclasses import dataclass, field
 from pathlib import Path, PureWindowsPath
+from struct import error as StructError
 from struct import pack, unpack_from
 
 from .container import Container, open_container
@@ -189,22 +190,48 @@ def _cstring(d: bytes, at: int):
         return None
 
 
-def _repertoire(d: bytes) -> list[tuple[str, bytes]]:
-    """``[(component, bytes of its entry)…]`` of the ``Directory`` stream.
+@dataclass
+class _Entree:
+    """What the ``Directory`` stream says of a component's mesh."""
 
-    An entry starts with ``name@Assem…``; what follows it, up to the next
-    one, holds the 8-byte key of the mesh it reads.
+    #: ``cube-1@Assem1``; in a subassembly, ``sub-1@Assem1/cube-1@sub``.
+    nom: str
+    #: Marks the start of the mesh in its stream.
+    cle: bytes
+    #: The stream that holds the mesh, and its rank there. Empty when the
+    #: component has no mesh of its own.
+    flux: str
+    rang: int
+
+
+def _repertoire(d: bytes) -> list[_Entree] | None:
+    """The entries of the ``Directory`` stream, ``None`` if it does not read
+    as expected.
+
+    Twelve bytes, the last four the number of entries. Then for each: an
+    identifier, the component's name, a stamp, sixteen bytes, the eight-byte
+    key, the stream name, the rank in the stream, and the component's bodies,
+    counted, on twelve bytes each.
     """
-    noms = []
-    for m in re.finditer(re.escape(UTF16), d):
-        lu = _cstring(d, m.start())
-        if lu and "@" in lu[0]:
-            noms.append((m.start(), lu[0].split("@")[0], lu[1]))
-    out = []
-    for k, (_, nom, fin) in enumerate(noms):
-        suite = noms[k + 1][0] if k + 1 < len(noms) else len(d)
-        out.append((nom, d[fin:suite]))
-    return out
+    entrees = []
+    try:
+        i = 12
+        for _ in range(unpack_from("<I", d, 8)[0]):
+            lu = _cstring(d, i + 4)
+            if lu is None:
+                return None
+            nom, i = lu
+            cle = d[i + 20 : i + 28]
+            lu = _cstring(d, i + 28)
+            if lu is None:
+                return None
+            flux, i = lu
+            rang, corps = unpack_from("<iI", d, i)
+            i += 8 + 12 * corps
+            entrees.append(_Entree(nom, cle, flux, rang))
+    except StructError:
+        return None
+    return entrees if i == len(d) else None
 
 
 def _faces(d: bytes, debut: int, fin: int) -> list[list[tuple]]:
@@ -251,37 +278,27 @@ def _maillages(flux: dict[str, bytes]) -> tuple[dict[str, list], dict[str, int]]
             return _maillages_anciens(flux["Contents/DisplayLists"])
         non_lus["no display mesh"] = 1
         return {}, non_lus
-    # Entry keys, found again in the data: an eight-byte window with at most
-    # two zero bytes, present in a mesh stream.
-    entrees = []
-    debuts: dict[str, list[tuple[int, bytes]]] = {k: [] for k in donnees}
-    for nom, octets in _repertoire(repertoire):
-        cles = []
-        for a in range(len(octets) - 7):
-            cle = octets[a : a + 8]
-            if cle.count(0) > 2 or cle in cles:
-                continue
-            for k, d in donnees.items():
-                at = d.find(cle)
-                if at >= 0:
-                    cles.append(cle)
-                    if (at, cle) not in debuts[k]:
-                        debuts[k].append((at, cle))
-        entrees.append((nom, cles))
-    blocs: dict[bytes, list] = {}
-    for k, d in donnees.items():
-        tries = sorted(debuts[k])
-        for x, (at, cle) in enumerate(tries):
-            fin = tries[x + 1][0] if x + 1 < len(tries) else len(d)
-            blocs[cle] = _faces(d, at + 8, fin)
+    entrees = _repertoire(repertoire)
+    if entrees is None:
+        non_lus["display mesh directory"] = 1
+        return {}, non_lus
+    par_flux: dict[str, list[_Entree]] = {}
+    for e in entrees:
+        if e.flux:
+            par_flux.setdefault(e.flux, []).append(e)
     out = {}
-    for nom, cles in entrees:
-        faces = next((blocs[c] for c in cles if blocs.get(c)), None)
-        if faces is None:
-            non_lus["component with no mesh read"] = non_lus.get(
-                "component with no mesh read", 0) + 1
-            continue
-        out[nom] = faces
+    for flux_nom, groupe in par_flux.items():
+        d = donnees.get(f"FaceTessellations/{flux_nom}", b"")
+        # A mesh starts with its rank and its key, and ends where the next
+        # one starts.
+        debuts = sorted((d.find(pack("<i", e.rang) + e.cle), e.nom) for e in groupe)
+        for x, (at, nom) in enumerate(debuts):
+            fin = debuts[x + 1][0] if x + 1 < len(debuts) else len(d)
+            faces = _faces(d, at + 12, fin) if at >= 0 else []
+            if faces:
+                out[nom.split("@")[0]] = faces
+            else:
+                non_lus["display mesh"] = non_lus.get("display mesh", 0) + 1
     return out, non_lus
 
 
