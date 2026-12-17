@@ -1572,10 +1572,63 @@ def _chart_base(model, curve_node):
     return 0.0
 
 
+def _is_cliff(support):
+    """A cliff edge: a blend runs along it instead of touching a surface. The
+    file states it as a support blend of no radius, whose spine is the edge."""
+    return (support.name == "BLENDED_EDGE"
+            and not any(support.values.get("range") or [0.0]))
+
+
+def _tube_side(model, cliff, spine, surfaces):
+    """Which of the two *surfaces* a blend spine lies on is the tube around
+    *cliff*: the one that keeps its distance from the edge all around."""
+    centres, _declared = chart_points(model, spine)
+    numbers = chart_numbers(model, spine, centres)
+    if numbers is None or len(numbers) < 4:
+        return None
+    radius = math.dist(centres[0], foot_point(model, cliff, centres[0]))
+    misses = []
+    for side, surface in enumerate(surfaces):
+        u, v = numbers[2 * side:2 * side + 2]
+        try:
+            turned = [surface_point(model, surface, u + turn, v) for turn in (1.0, 2.0)]
+            misses.append(max(abs(math.dist(p, foot_point(model, cliff, p)) - radius)
+                              for p in turned))
+        except EvaluateError:
+            misses.append(math.inf)
+    side = misses.index(min(misses))
+    return side if misses[side] <= BLEND_CONSISTENCY else None
+
+
+def _tube_edge(model, tube, point):
+    """The point of the edge at the heart of *tube* nearest *point*."""
+    values = tube.values
+    if tube.name == "CYLINDER":
+        origin, axis = values["pvec"], _unit(values["axis"])
+        along = _dot([point[i] - origin[i] for i in range(3)], axis)
+        return [origin[i] + along * axis[i] for i in range(3)]
+    if tube.name == "TORUS":
+        centre, axis = values["centre"], _unit(values["axis"])
+        w = [point[i] - centre[i] for i in range(3)]
+        along = _dot(w, axis)
+        radial = _unit([w[i] - along * axis[i] for i in range(3)])
+        return [centre[i] + values["major_radius"] * radial[i] for i in range(3)]
+    spine = model.get(values.get("spine", 0)) if tube.name == "BLENDED_EDGE" else None
+    if spine is None:
+        raise EvaluateError(f"a {tube.name} around a cliff edge")
+    return _spine_centre(model, spine, point)
+
+
 def _blend_order(model, supports, spine):
     surfaces = [model.get(i) for i in (spine.values.get("surface") or [])]
     if len(surfaces) != 2 or not all(surfaces):
         return (0, 1), False
+
+    for side, support in enumerate(supports):
+        if _is_cliff(support):
+            tube = _tube_side(model, support, spine, surfaces)
+            if tube is not None:
+                return ((0, 1) if tube == side else (1, 0)), True
 
     def basis(node):
         seen = set()
@@ -2003,10 +2056,11 @@ def _frames_from_chart(model, node):
             quad = numbers[4 * k:4 * k + 4]
             if NULL_DOUBLE in quad:
                 raise EvaluateError("a blend spine with a null parameter pair")
-            first = surface_point(model, supports[0],
-                                  quad[2 * left], quad[2 * left + 1])
-            second = surface_point(model, supports[1],
-                                   quad[2 * right], quad[2 * right + 1])
+            # The parameters on the side of a cliff edge are those of the tube.
+            first, second = (
+                foot_point(model, support, centre) if _is_cliff(support)
+                else surface_point(model, support, quad[2 * side], quad[2 * side + 1])
+                for support, side in zip(supports, (left, right), strict=True))
             radius = math.dist(first, centre)
             sections.append(
                 (centre, first, second, radius,
@@ -2091,16 +2145,27 @@ BLEND_TOUCH_TOLERANCE = 1.0e-9
 
 
 def _blend_parameters(model, node):
+    """The surfaces the ball rolls on and the stations the file gives, with
+    its parameters on each. For a cliff edge the surface is the tube around
+    it, which carries the ball's centre."""
     supports = [model.get(i) for i in (node.values.get("surface") or [])]
     spine = model.get(node.values.get("spine", 0))
     if len(supports) != 2 or not all(supports) or spine is None:
         raise EvaluateError("a blend without two supports and a charted spine")
-    _centres, numbers, order, _decided, _base = _spine_chart(
+    _centres, numbers, order, decided, _base = _spine_chart(
         model, node, supports, spine)
     frames, _arcs, _base = blend_frames(model, node)
 
-    matched = False
-    for essai in ((0, 1), (1, 0)):
+    cliffs = [_is_cliff(support) for support in supports]
+    if any(cliffs):
+        if not decided or spine.name != "INTERSECTION":
+            raise EvaluateError("a cliff edge without the tube around it")
+        tubes = [model.get(i) for i in spine.values["surface"]]
+        supports = [tubes[order[side]] if cliffs[side] else supports[side]
+                    for side in (0, 1)]
+
+    matched = any(cliffs) and NULL_DOUBLE not in numbers[:4 * len(frames)]
+    for essai in () if matched else ((0, 1), (1, 0)):
         left, _right = essai
         quad = numbers[0:4]
         if len(quad) < 4 or NULL_DOUBLE in numbers[:4 * len(frames)]:
@@ -2116,8 +2181,8 @@ def _blend_parameters(model, node):
     out = []
     if not matched:
         for centre, first, second, radius, gap in frames:
-            one = surface_parameters(model, supports[0], first)
-            two = surface_parameters(model, supports[1], second)
+            one = surface_parameters(model, supports[0], centre if cliffs[0] else first)
+            two = surface_parameters(model, supports[1], centre if cliffs[1] else second)
             if one is None or two is None:
                 raise EvaluateError("a blend whose feet will not invert")
             out.append((centre, first, second, radius, gap, (one, two)))
@@ -2139,14 +2204,25 @@ def _offset_point(model, surface, u, v, radius, sign):
     return [point[i] + sign * radius * normal[i] for i in range(3)]
 
 
+def _touch_point(model, surface, u, v, sign):
+    """Where the ball touches, from its parameters on one side."""
+    point = surface_point(model, surface, u, v)
+    return point if sign else _tube_edge(model, surface, point)
+
+
 def _blend_signs(model, supports, station):
-    centre, _first, _second, _radius, _gap, ((u1, v1), (u2, v2)) = station
+    """On which side of each surface the ball is: 1 or -1 along the normal,
+    0 for the tube around a cliff edge, which its centre is on."""
+    centre, _first, _second, radius, _gap, ((u1, v1), (u2, v2)) = station
     signs = []
     for surface, (u, v) in zip(supports, ((u1, v1), (u2, v2)), strict=True):
         normal = _normal(model, surface, u, v)
         point = surface_point(model, surface, u, v)
         towards = sum((centre[i] - point[i]) * normal[i] for i in range(3))
-        signs.append(1.0 if towards >= 0.0 else -1.0)
+        if math.dist(centre, point) < 0.5 * radius:
+            signs.append(0.0)
+        else:
+            signs.append(1.0 if towards >= 0.0 else -1.0)
     return signs
 
 
@@ -2231,8 +2307,8 @@ def _solve_station(model, supports, signs, radius, x, plane):
         return None
     centre = [(one[i] + two[i]) / 2 for i in range(3)]
     try:
-        first = surface_point(model, supports[0], x[0], x[1])
-        second = surface_point(model, supports[1], x[2], x[3])
+        first = _touch_point(model, supports[0], x[0], x[1], signs[0])
+        second = _touch_point(model, supports[1], x[2], x[3], signs[1])
     except EvaluateError:
         return None
     gap = abs(math.dist(first, centre) - math.dist(second, centre))
@@ -2497,7 +2573,7 @@ def refined_blend_boundary(model, blend, side, merged, ends, declared):
         axis = [c / length for c in tangent]
 
         def plane(model_, _centre, y):
-            touch = surface_point(model_, supports[k], y[2 * k], y[2 * k + 1])
+            touch = _touch_point(model_, supports[k], y[2 * k], y[2 * k + 1], signs[k])
             return sum((touch[i] - anchor[i]) * axis[i] for i in range(3))
 
         found = _solve_station(model, supports, signs, radius, guess, plane)
