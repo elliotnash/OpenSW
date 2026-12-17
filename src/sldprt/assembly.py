@@ -139,7 +139,10 @@ def _arbre(xml: bytes) -> list[Composant]:
 
     out: list[Composant] = []
 
-    def descendre(modele, parent, prefixe, cache, supprime):
+    def descendre(modele, parent, prefixe, cache, supprime, ancetres=()):
+        # SolidWorks allows a subassembly to hold a suppressed instance of an
+        # assembly it sits in: do not go round that loop.
+        ancetres = (*ancetres, modele.get("swFileRef"))
         for ref in modele.findall(f"{NS}swReference"):
             nom = f"{ref.get('swName')}-{ref.get('swReferenceNumber')}"
             matrice = _composer(_matrice(ref.get("swTransform")), parent)
@@ -149,8 +152,8 @@ def _arbre(xml: bytes) -> list[Composant]:
             s = supprime or ref.get("swSuppressed") == "YES"
             if fichier is not None and fichier.get("swDocType") == "ASSEMBLY":
                 sous = modele_de(fichier.get("id"))
-                if sous is not None:
-                    descendre(sous, matrice, f"{prefixe}{nom}/", c, s)
+                if sous is not None and fichier.get("id") not in ancetres:
+                    descendre(sous, matrice, f"{prefixe}{nom}/", c, s, ancetres)
                     continue
             chemin = fichier.get("swPath", "") if fichier is not None else ""
             out.append(Composant(
