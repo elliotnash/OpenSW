@@ -2145,10 +2145,19 @@ def _solve_four(matrix, right):
 
 def _solve_station(model, supports, signs, radius, x, plane):
     x = list(x)
+    known: dict[tuple, list[float]] = {}
+
+    def offset(side, u, v):
+        # Each derivative moves one side only, and an accepted trial is the
+        # next start: the same points come back.
+        found = known.get((side, u, v))
+        if found is None:
+            found = known[side, u, v] = _offset_point(
+                model, supports[side], u, v, radius, signs[side])
+        return found
 
     def residual(y):
-        one = _offset_point(model, supports[0], y[0], y[1], radius, signs[0])
-        two = _offset_point(model, supports[1], y[2], y[3], radius, signs[1])
+        one, two = offset(0, y[0], y[1]), offset(1, y[2], y[3])
         middle = [(one[i] + two[i]) / 2 for i in range(3)]
         return [one[i] - two[i] for i in range(3)] + [plane(model, middle, y)], one, two
 
