@@ -204,11 +204,9 @@ def _repertoire(d: bytes) -> list[tuple[str, bytes]]:
 def _faces(d: bytes, debut: int, fin: int) -> list[list[tuple]]:
     """The faces of a block: strips, vertices, normals, checked together."""
     faces = []
+    bandes = pack("<3I", *BANDES)
     i = debut
-    while i < fin - 16:
-        if unpack_from("<3I", d, i) != BANDES:
-            i += 1
-            continue
+    while 0 <= (i := d.find(bandes, i, fin)) < fin - 16:
         k = unpack_from("<I", d, i + 12)[0]
         if not 1 <= k <= 100_000 or i + 16 + 4 * k + 16 > len(d):
             i += 1
