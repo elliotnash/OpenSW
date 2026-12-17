@@ -292,8 +292,8 @@ def read_nurbs_curve(model, node):
     if vertex_node is None:
         raise EvaluateError("a B_CURVE has no control points")
     values = vertex_node.values["vertices"]
-    if len(values) != count * dim:
-        raise EvaluateError("a B_CURVE control polygon has the wrong size")
+    if len(values) < count * dim:
+        raise EvaluateError("a B_CURVE control polygon is too short")
     rational = bool(nurbs.values["rational"])
     spatial = dim - 1 if rational else dim
     poles, weights = [], ([] if rational else None)
@@ -350,8 +350,8 @@ def _read_nurbs_surface(model, node):
     n_u, n_v = nurbs.values["n_u_vertices"], nurbs.values["n_v_vertices"]
     dim = nurbs.values["vertex_dim"]
     rational = bool(nurbs.values["rational"]) and dim == 4
-    if len(values) != n_u * n_v * dim:
-        raise EvaluateError("a B_SURFACE control net has the wrong size")
+    if len(values) < n_u * n_v * dim:
+        raise EvaluateError("a B_SURFACE control net is too short")
     net, weights, offset = [], ([] if rational else None), 0
     for _ in range(n_u):
         row, row_weights = [], []

@@ -476,8 +476,9 @@ def _write_bspline_surface(writer: Writer, model, node: Node) -> int | None:
     n_v = nurbs.values["n_v_vertices"]
     dim = nurbs.values["vertex_dim"]
     rational = bool(nurbs.values["rational"]) and dim == 4
-    if len(vertices) != n_u * n_v * dim:
-        raise StepError("a B_SURFACE control net has the wrong size")
+    # The array may be longer than the net it holds, the rest zeros.
+    if len(vertices) < n_u * n_v * dim:
+        raise StepError("a B_SURFACE control net is too short")
 
     rows, weights, offset = [], [], 0
     for _ in range(n_u):
@@ -538,8 +539,9 @@ def _write_bspline_curve(writer: Writer, model, node: Node) -> int | None:
     vertices = vertex_node.values["vertices"]
     count = nurbs.values["n_vertices"]
     rational = bool(nurbs.values["rational"]) and dim == 4
-    if len(vertices) != count * dim:
-        raise StepError("a B_CURVE control polygon has the wrong size")
+    # The array may be longer than the polygon it holds, the rest zeros.
+    if len(vertices) < count * dim:
+        raise StepError("a B_CURVE control polygon is too short")
 
     points, weights = [], []
     for i in range(count):
